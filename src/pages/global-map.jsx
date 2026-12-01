@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import BrowserOnly from "@docusaurus/BrowserOnly";
 import Layout from "@theme/Layout";
+import { formatLastSeen } from "../utils/formatLastSeen.mjs";
 // Leaflet CSS is loaded from docusaurus.config.js stylesheets, so we do not import it here.
 
 const POLL_INTERVAL_MS = 30_000;
@@ -174,7 +175,7 @@ function GlobalMapContent() {
       createInfoRow("Status", properties._isOnline ? "Online" : "Offline")
     );
     container.appendChild(
-      createInfoRow("Last seen", properties.last_seen || "—")
+      createInfoRow("Last seen", formatLastSeen(properties.last_seen))
     );
     container.appendChild(createInfoRow("Type", properties.node_type || "—"));
     container.appendChild(
@@ -343,15 +344,7 @@ function GlobalMapContent() {
               });
             }}
             onEachFeature={(feature, layer) => {
-              const p = feature.properties || {};
-              const popupContent = buildPopupContent({
-                ...p,
-                last_seen:
-                  p.last_seen && !Number.isNaN(new Date(p.last_seen))
-                    ? new Date(p.last_seen).toLocaleString()
-                    : "—",
-              });
-
+              const popupContent = buildPopupContent(feature.properties || {});
               layer.bindPopup(popupContent);
             }}
           />
