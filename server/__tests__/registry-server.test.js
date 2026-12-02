@@ -1,10 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtemp, rm, writeFile } = require("node:fs/promises");
+const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("path");
 const { spawn } = require("child_process");
 const { once } = require("events");
+const { createInterface } = require("node:readline");
+const { Readable } = require("node:stream");
 
 let portCounter = 4700;
 
@@ -62,7 +64,7 @@ async function waitForReady(child) {
   });
 }
 
-async function startRegistryProcess({ port, env = {} }) {
+async function startRegistryProcess({ port, env = {}, nodeArgs = [] }) {
   const tempDir = await mkdtemp(path.join(tmpdir(), "agrinet-registry-test-"));
   const dataFile = path.join(tempDir, "nodes.json");
   const seedPath = path.join(tempDir, "seed.json");
@@ -72,7 +74,7 @@ async function startRegistryProcess({ port, env = {} }) {
     "utf8"
   );
 
-  const child = spawn(process.execPath, [path.join(__dirname, "..", "registry-server.js")], {
+  const child = spawn(process.execPath, [...nodeArgs, path.join(__dirname, "..", "registry-server.js")], {
     env: {
       ...process.env,
       HOST: "127.0.0.1",
@@ -88,6 +90,7 @@ async function startRegistryProcess({ port, env = {} }) {
   });
 
   await waitForReady(child);
+  child.stdout.resume();
 
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -151,6 +154,76 @@ async function deleteRequest(url, token) {
 }
 
 const WRITE_TOKEN = "test-write-token";
+
+test("registry writes serialize updates only while a stream is subscribed", { timeout: 120_000 }, async (t) => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), "agrinet-stream-test-"));
+  t.after(() => rm(tempDir, { recursive: true, force: true }));
+  const traceFile = path.join(tempDir, "frames");
+  await writeFile(traceFile, "");
+
+  const context = await startRegistryProcess({
+    port: allocatePort(),
+    env: { REGISTRY_RATE_LIMIT_MAX_WRITES: "0", REGISTRY_TEST_FRAME_TRACE: traceFile },
+    nodeArgs: ["--require", path.join(__dirname, "../fixtures/trace-stream-frames.cjs")],
+  });
+  t.after(() => context.cleanup());
+
+  const registryUrl = `${context.baseUrl}/api/nodes`;
+  const registered = await postJson(registryUrl, {
+    type: "Feature",
+    properties: { id: "stream-test", node_name: "Stream Test", node_type: "Service" },
+    geometry: { type: "Point", coordinates: [10, 10] },
+  }, WRITE_TOKEN);
+  assert.equal(registered.status, 201);
+  let currentFeature = await registered.json();
+  await writeFile(traceFile, "");
+
+  const pingUrl = `${registryUrl}/stream-test/ping`;
+  for (let index = 0; index < 1000; index += 1) {
+    const response = await putJson(pingUrl, {}, WRITE_TOKEN);
+    assert.equal(response.status, 200);
+    currentFeature = await response.json();
+  }
+  const idleFrameCount = (await readFile(traceFile)).length;
+  await writeFile(traceFile, "");
+
+  const stream = await fetch(`${registryUrl}/stream`, { signal: t.signal });
+  assert.equal(stream.status, 200);
+  const input = Readable.fromWeb(stream.body);
+  const lines = createInterface({ input });
+  const iterator = lines[Symbol.asyncIterator]();
+  async function expectFrame(feature) {
+    let frame = await iterator.next();
+    while (frame.value === ": keep-alive") {
+      assert.equal((await iterator.next()).value, "");
+      frame = await iterator.next();
+    }
+    assert.match(frame.value, /^data: /);
+    assert.deepEqual(JSON.parse(frame.value.slice(6)), {
+      type: "FeatureCollection",
+      features: [feature],
+    });
+    assert.equal((await iterator.next()).value, "");
+  }
+
+  try {
+    await expectFrame(currentFeature);
+    for (let index = 0; index < 1000; index += 1) {
+      const response = await putJson(pingUrl, {}, WRITE_TOKEN);
+      assert.equal(response.status, 200);
+      await expectFrame(await response.json());
+    }
+    assert.equal((await readFile(traceFile)).length, 1001, "initial frame plus 1000 updates");
+    assert.equal(idleFrameCount, 0, "idle writes must not serialize stream frames");
+  } finally {
+    lines.close();
+    if (!input.closed) {
+      const closed = once(input, "close");
+      input.destroy();
+      await closed;
+    }
+  }
+});
 
 test("registry server safeguards", async (t) => {
   await t.test("rejects invalid contact_email during registration", async () => {
