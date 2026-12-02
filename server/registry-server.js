@@ -694,6 +694,9 @@ function registerSseClient(res) {
 }
 
 function broadcastUpdate() {
+  if (sseClients.size === 0) {
+    return;
+  }
   const payload = `data: ${JSON.stringify(collectionWithDerivedState())}\n\n`;
   for (const client of Array.from(sseClients)) {
     try {
