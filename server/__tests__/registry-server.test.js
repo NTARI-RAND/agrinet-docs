@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("path");
+const { request } = require("node:http");
 const { spawn } = require("child_process");
 const { once } = require("events");
 const { createInterface } = require("node:readline");
@@ -543,4 +544,54 @@ test("registry server safeguards", async (t) => {
       await context.cleanup();
     }
   });
+});
+
+test("preserves a Japanese node name split across HTTP chunks after restart", { timeout: 10_000 }, async (t) => {
+  const storage = await mkdtemp(path.join(tmpdir(), "agrinet-utf8-test-"));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const env = { REGISTRY_DATA_FILE: path.join(storage, "nodes.json") };
+  const start = () => startRegistryProcess({ port: allocatePort(), env });
+  const nodeName = "東京";
+  const payload = Buffer.from(JSON.stringify({
+    type: "Feature",
+    properties: { id: "tokyo", node_name: nodeName, node_type: "Service" },
+    geometry: { type: "Point", coordinates: [139.69, 35.68] },
+  }));
+  const splitAt = payload.indexOf(Buffer.from(nodeName)) + 1;
+
+  const context = await start();
+  try {
+    const req = request(`${context.baseUrl}/api/nodes`, {
+      method: "POST",
+      signal: t.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "Transfer-Encoding": "chunked",
+        Authorization: `Bearer ${WRITE_TOKEN}`,
+      },
+    });
+    const response = once(req, "response");
+    req.write(payload.subarray(0, splitAt));
+    req.end(payload.subarray(splitAt));
+    const [registered] = await response;
+    assert.equal(registered.statusCode, 201);
+    const chunks = [];
+    for await (const chunk of registered) {
+      chunks.push(chunk);
+    }
+    const node = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    assert.equal(node.properties.node_name, nodeName);
+
+    const beforeRestart = await getJson(`${context.baseUrl}/api/nodes/tokyo`);
+    assert.equal(beforeRestart.response.status, 200);
+    assert.equal(beforeRestart.json.properties.node_name, nodeName);
+  } finally {
+    await context.cleanup();
+  }
+
+  const restarted = await start();
+  t.after(() => restarted.cleanup());
+  const afterRestart = await getJson(`${restarted.baseUrl}/api/nodes/tokyo`);
+  assert.equal(afterRestart.response.status, 200);
+  assert.equal(afterRestart.json.properties.node_name, nodeName);
 });
