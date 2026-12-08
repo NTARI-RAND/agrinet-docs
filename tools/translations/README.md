@@ -5,8 +5,8 @@ community-led Agrinet translation project.
 
 ## What's inside
 
-- `check-status.mjs` – example script that compares the English docs against a language branch and
-  reports outdated pages.
+- `check-status.mjs` – reports missing current Markdown and MDX pages for each configured
+  non-default locale.
 - `sync-content.mjs` – automates pulling the latest Agrinet docs into your translation workspace.
 - `terminology-glossary.csv` – collaboratively maintained glossary that keeps product terms
   consistent across languages.
@@ -33,7 +33,11 @@ community-led Agrinet translation project.
 4. Translate the generated JSON and Markdown files (either manually or through your localization
    platform) and run `node tools/translations/build-locales.mjs` to produce the localized static
    bundles. Deploy the directories in `build/<locale>/` so routes such as `/fr/` resolve correctly.
-5. Use `node tools/check-status.mjs` to identify pages that need attention.
+5. With the site dependencies installed, run `node tools/translations/check-status.mjs` from the
+   site checkout. The command compares paths under `docs/` with each locale's
+   `i18n/<locale>/docusaurus-plugin-content-docs/current/` directory and prints missing paths.
+   Missing translations are informational, so a completed report exits successfully. The check
+   leaves the checkout untouched and measures file presence only.
 6. Run `node tools/sync-content.mjs` after every Agrinet release to keep your translation current.
 
 > **Tip:** When multiple teams collaborate on the same language, follow the branching recommendations
