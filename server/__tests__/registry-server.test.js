@@ -226,6 +226,75 @@ test("registry writes serialize updates only while a stream is subscribed", { ti
   }
 });
 
+async function readKeepAliveTimers(traceFile) {
+  return Number(await readFile(traceFile, "utf8"));
+}
+
+async function waitFor(condition, message) {
+  const deadline = Date.now() + 5000;
+  while (!(await condition())) {
+    if (Date.now() > deadline) throw new Error(message);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function openStream(url) {
+  const controller = new AbortController();
+  const response = await fetch(url, { signal: controller.signal });
+  assert.equal(response.status, 200);
+  const input = Readable.fromWeb(response.body);
+  // Closing a stream aborts its request; that abort is expected, not a failure.
+  input.on("error", () => {});
+  const lines = createInterface({ input });
+  const iterator = lines[Symbol.asyncIterator]();
+  return {
+    async nextKeepAlive() {
+      for (;;) {
+        const { value, done } = await iterator.next();
+        if (done) throw new Error("stream ended before a keepalive");
+        if (value === ": keep-alive") return;
+      }
+    },
+    close() {
+      lines.close();
+      input.destroy();
+      controller.abort();
+    },
+  };
+}
+
+test("registry streams share one keepalive timer", { timeout: 60_000 }, async (t) => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), "agrinet-keepalive-test-"));
+  t.after(() => rm(tempDir, { recursive: true, force: true }));
+  const traceFile = path.join(tempDir, "timers");
+
+  const context = await startRegistryProcess({
+    port: allocatePort(),
+    env: { REGISTRY_TEST_KEEPALIVE_TRACE: traceFile, REGISTRY_TEST_KEEPALIVE_MS: "50" },
+    nodeArgs: ["--require", path.join(__dirname, "../fixtures/count-keepalive-timers.cjs")],
+  });
+  t.after(() => context.cleanup());
+  const streamUrl = `${context.baseUrl}/api/nodes/stream`;
+  assert.equal(await readKeepAliveTimers(traceFile), 0);
+
+  const streams = [];
+  t.after(() => streams.forEach((stream) => stream.close()));
+  for (let index = 0; index < 100; index += 1) {
+    streams.push(await openStream(streamUrl));
+  }
+  await Promise.all(streams.map((stream) => stream.nextKeepAlive()));
+  assert.equal(await readKeepAliveTimers(traceFile), 1, "100 streams share one timer");
+
+  streams.splice(0).forEach((stream) => stream.close());
+  await waitFor(async () => (await readKeepAliveTimers(traceFile)) === 0,
+    "the timer stops after the last stream closes");
+
+  const next = await openStream(streamUrl);
+  streams.push(next);
+  await next.nextKeepAlive();
+  assert.equal(await readKeepAliveTimers(traceFile), 1, "keepalives resume for a new stream");
+});
+
 test("registry server safeguards", async (t) => {
   await t.test("rejects invalid contact_email during registration", async () => {
     const context = await startRegistryProcess({ port: allocatePort() });
