@@ -27,6 +27,8 @@ import {
 } from "@docusaurus/theme-search-algolia/client";
 import translations from "@theme/SearchTranslations";
 
+import { rankSearchResults } from "../../utils/rankSearchResults.mjs";
+
 import styles from "./styles.module.css";
 
 let DocSearchModal = null;
@@ -376,30 +378,10 @@ function LocalSearchBar({ className, ...rest }) {
 
   const normalizedQuery = query.trim().toLowerCase();
 
-  const results = useMemo(() => {
-    if (!normalizedQuery) {
-      return [];
-    }
-
-    const terms = normalizedQuery.split(/\s+/).filter(Boolean);
-
-    return documents
-      .map((doc) => {
-        if (!terms.every((term) => doc.searchText.includes(term))) {
-          return null;
-        }
-
-        const titleIndex = doc.title.toLowerCase().indexOf(terms[0]);
-
-        return {
-          ...doc,
-          weight: titleIndex === -1 ? Number.MAX_SAFE_INTEGER : titleIndex,
-        };
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.weight - b.weight)
-      .slice(0, 8);
-  }, [documents, normalizedQuery]);
+  const results = useMemo(
+    () => rankSearchResults(documents, normalizedQuery),
+    [documents, normalizedQuery],
+  );
 
   useEffect(() => {
     setHighlightedIndex(0);
