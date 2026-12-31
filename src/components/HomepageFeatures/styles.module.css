@@ -18,9 +18,10 @@
   width: 100%;
 }
 
-.featureSvg {
+.featureImage {
   height: 200px;
   width: 200px;
+  object-fit: contain;
 }
 
 .featureCopy {
@@ -46,7 +47,7 @@
 }
 
 @media (max-width: 768px) {
-  .featureSvg {
+  .featureImage {
     max-height: 40vh;
     height: auto;
     width: clamp(120px, 48vw, 180px);

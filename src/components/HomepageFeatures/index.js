@@ -5,7 +5,7 @@ import styles from "./styles.module.css";
 const FeatureList = [
   {
     title: "Connected Rural Communities",
-    Svg: require("@site/static/img/agrinet_mountains.svg").default,
+    image: require("@site/static/img/agrinet_mountains.webp").default,
     description: (
       <>
         Agrinet delivers dependable last-mile connectivity so farmers,
@@ -16,7 +16,7 @@ const FeatureList = [
   },
   {
     title: "Actionable Farm Intelligence",
-    Svg: require("@site/static/img/agrinet_computers.svg").default,
+    image: require("@site/static/img/agrinet_computers.webp").default,
     description: (
       <>
         Integrate field data, weather insights, and market trends into a single
@@ -28,7 +28,7 @@ const FeatureList = [
   },
   {
     title: "Resilient Digital Infrastructure",
-    Svg: require("@site/static/img/agrinet_engine_scene.svg").default,
+    image: require("@site/static/img/agrinet_engine_scene.webp").default,
     description: (
       <>
         Agrinet combines scalable cloud services with edge-ready hardware to
@@ -39,11 +39,19 @@ const FeatureList = [
   },
 ];
 
-function Feature({ Svg, title, description }) {
+function Feature({ image, title, description }) {
   return (
     <div className={clsx("col col--4", styles.featureColumn)}>
       <div className={styles.featureIllustrationWrapper}>
-        <Svg className={styles.featureSvg} role="img" />
+        {/* The heading below names the picture, so the alt text stays empty. */}
+        <img
+          className={styles.featureImage}
+          src={image}
+          width={200}
+          height={200}
+          alt=""
+          loading="lazy"
+        />
       </div>
       <div className={clsx("text--center padding-horiz--md", styles.featureCopy)}>
         <Heading as="h3" className={styles.featureHeading}>
