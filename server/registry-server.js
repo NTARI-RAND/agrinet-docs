@@ -59,7 +59,8 @@ const hasWriteTokenConfigured = WRITE_TOKEN.length > 0;
 
 let nodes = new Map();
 const sseClients = new Set();
-const sseKeepAliveTimers = new Map();
+// One keepalive timer serves every stream. It runs only while streams exist.
+let keepAliveTimer = null;
 
 const metrics = {
   counters: {
@@ -661,10 +662,9 @@ function cleanupSseClient(client) {
   if (sseClients.has(client)) {
     sseClients.delete(client);
   }
-  const timer = sseKeepAliveTimers.get(client);
-  if (timer) {
-    clearInterval(timer);
-    sseKeepAliveTimers.delete(client);
+  if (sseClients.size === 0 && keepAliveTimer) {
+    clearInterval(keepAliveTimer);
+    keepAliveTimer = null;
   }
   try {
     client.end();
@@ -673,17 +673,20 @@ function cleanupSseClient(client) {
   }
 }
 
+function sendKeepAlives() {
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.write(": keep-alive\n\n");
+    } catch (error) {
+      cleanupSseClient(client);
+    }
+  }
+}
+
 function registerSseClient(res) {
   sseClients.add(res);
-  if (!sseKeepAliveTimers.has(res)) {
-    const timer = setInterval(() => {
-      try {
-        res.write(": keep-alive\n\n");
-      } catch (error) {
-        cleanupSseClient(res);
-      }
-    }, KEEPALIVE_INTERVAL_MS);
-    sseKeepAliveTimers.set(res, timer);
+  if (!keepAliveTimer) {
+    keepAliveTimer = setInterval(sendKeepAlives, KEEPALIVE_INTERVAL_MS);
   }
   res.on("close", () => {
     cleanupSseClient(res);
