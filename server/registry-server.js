@@ -567,7 +567,19 @@ function ensureFeatureHasId(feature, index = 0) {
   };
 }
 
-function normalizeGeometry(geometry) {
+// Number() turns null, "" and booleans into 0 or 1, so check the type first.
+function parseCoordinate(value, name, limit) {
+  const isNumeric =
+    typeof value === "number" ||
+    (typeof value === "string" && value.trim() !== "");
+  const coordinate = isNumeric ? Number(value) : Number.NaN;
+  if (!(Math.abs(coordinate) <= limit)) {
+    throw new Error(`${name} must be a number between -${limit} and ${limit}`);
+  }
+  return coordinate;
+}
+
+function normalizeGeometry(geometry, { stored = false } = {}) {
   if (!geometry || typeof geometry !== "object") {
     throw new Error("Missing geometry");
   }
@@ -581,6 +593,18 @@ function normalizeGeometry(geometry) {
     throw new Error("Point coordinates must be an array of [longitude, latitude]");
   }
 
+  if (!stored) {
+    return {
+      type: "Point",
+      coordinates: [
+        parseCoordinate(coordinates[0], "longitude", 180),
+        parseCoordinate(coordinates[1], "latitude", 90),
+      ],
+    };
+  }
+
+  // Nodes saved before coordinates were checked must still load. Rejecting one
+  // here would drop it from the registry file at the next write.
   const lon = Number(coordinates[0]);
   const lat = Number(coordinates[1]);
   if (Number.isNaN(lon) || Number.isNaN(lat)) {
@@ -593,7 +617,7 @@ function normalizeGeometry(geometry) {
   };
 }
 
-function parseIncomingFeature(body, index = 0) {
+function parseIncomingFeature(body, index = 0, { stored = false } = {}) {
   if (!body || typeof body !== "object") {
     throw new Error("Invalid body");
   }
@@ -603,14 +627,14 @@ function parseIncomingFeature(body, index = 0) {
     feature = {
       type: "Feature",
       properties: { ...(body.properties || {}) },
-      geometry: normalizeGeometry(body.geometry),
+      geometry: normalizeGeometry(body.geometry, { stored }),
     };
   } else {
     const { geometry, ...properties } = body;
     feature = {
       type: "Feature",
       properties: { ...properties },
-      geometry: normalizeGeometry(geometry),
+      geometry: normalizeGeometry(geometry, { stored }),
     };
   }
 
@@ -735,7 +759,7 @@ async function loadInitialNodes() {
         nodes = new Map();
         json.features.forEach((feature, index) => {
           try {
-            const normalized = parseIncomingFeature(feature, index);
+            const normalized = parseIncomingFeature(feature, index, { stored: true });
             upsertNode(normalized);
           } catch (error) {
             logWarn("Skipping feature while loading seed data", {

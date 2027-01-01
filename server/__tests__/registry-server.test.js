@@ -664,3 +664,132 @@ test("preserves a Japanese node name split across HTTP chunks after restart", { 
   assert.equal(afterRestart.response.status, 200);
   assert.equal(afterRestart.json.properties.node_name, nodeName);
 });
+
+// JSON has no literal for Infinity, but a number this large parses to it.
+const INFINITE_NUMBER = "1e999";
+
+const INVALID_COORDINATES = [
+  ["null longitude", "[null, 10]"],
+  ["null latitude", "[10, null]"],
+  ["empty longitude", '["", 10]'],
+  ["blank latitude", '[10, "  "]'],
+  ["boolean longitude", "[true, 10]"],
+  ["boolean latitude", "[10, false]"],
+  ["nested array longitude", "[[10], 10]"],
+  ["text longitude", '["east", 10]'],
+  ["infinite longitude", `[${INFINITE_NUMBER}, 10]`],
+  ["infinite latitude text", '[10, "-Infinity"]'],
+  ["longitude above 180", "[180.0001, 10]"],
+  ["longitude below -180", "[-999, 10]"],
+  ["latitude above 90", "[10, 90.0001]"],
+  ["latitude below -90", '[10, "-91"]'],
+];
+
+async function sendRaw(method, url, body) {
+  return fetch(url, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${WRITE_TOKEN}`,
+    },
+    body,
+  });
+}
+
+test("rejects unusable coordinates without changing the registry", { timeout: 30_000 }, async (t) => {
+  const storage = await mkdtemp(path.join(tmpdir(), "agrinet-coordinates-test-"));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const dataFile = path.join(storage, "nodes.json");
+  const context = await startRegistryProcess({
+    port: allocatePort(),
+    env: { REGISTRY_DATA_FILE: dataFile },
+  });
+  t.after(() => context.cleanup());
+
+  const nodesUrl = `${context.baseUrl}/api/nodes`;
+  const registered = await postJson(nodesUrl, {
+    type: "Feature",
+    properties: { id: "existing", node_name: "Existing Node" },
+    geometry: { type: "Point", coordinates: [36.82, -1.29] },
+  }, WRITE_TOKEN);
+  assert.equal(registered.status, 201);
+  const savedBefore = await readFile(dataFile, "utf8");
+  const servedBefore = (await getJson(nodesUrl)).json;
+
+  for (const [label, coordinates] of INVALID_COORDINATES) {
+    const geometry = `{"type":"Point","coordinates":${coordinates}}`;
+    const attempts = [
+      ["registration", "POST", nodesUrl,
+        `{"type":"Feature","properties":{"node_name":"Mistaken Node"},"geometry":${geometry}}`],
+      ["heartbeat", "PUT", `${nodesUrl}/existing/ping`, `{"geometry":${geometry}}`],
+    ];
+    for (const [endpoint, method, url, body] of attempts) {
+      await t.test(`${endpoint} with ${label}`, async () => {
+        const response = await sendRaw(method, url, body);
+        assert.equal(response.status, 400);
+        assert.match((await response.json()).error, /longitude|latitude/i);
+        assert.equal(await readFile(dataFile, "utf8"), savedBefore);
+        assert.deepEqual((await getJson(nodesUrl)).json, servedBefore);
+      });
+    }
+  }
+});
+
+test("accepts coordinates at the exact limits and as numeric strings", async (t) => {
+  const context = await startRegistryProcess({ port: allocatePort() });
+  t.after(() => context.cleanup());
+  const nodesUrl = `${context.baseUrl}/api/nodes`;
+
+  const cases = [
+    [[180, 90], [180, 90]],
+    [[-180, -90], [-180, -90]],
+    [[0, 0], [0, 0]],
+    [["36.82", " -1.29 "], [36.82, -1.29]],
+  ];
+  for (const [index, [sent, stored]] of cases.entries()) {
+    const id = `limit-${index}`;
+    const geometry = { type: "Point", coordinates: sent };
+    const created = await postJson(nodesUrl, {
+      type: "Feature",
+      properties: { id, node_name: id },
+      geometry,
+    }, WRITE_TOKEN);
+    assert.equal(created.status, 201);
+    assert.deepEqual((await created.json()).geometry.coordinates, stored);
+
+    const pinged = await putJson(`${nodesUrl}/${id}/ping`, { geometry }, WRITE_TOKEN);
+    assert.equal(pinged.status, 200);
+    assert.deepEqual((await pinged.json()).geometry.coordinates, stored);
+  }
+});
+
+test("keeps an already stored out-of-range node until it is corrected", async (t) => {
+  const storage = await mkdtemp(path.join(tmpdir(), "agrinet-stored-node-test-"));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const dataFile = path.join(storage, "nodes.json");
+  await writeFile(dataFile, JSON.stringify({
+    type: "FeatureCollection",
+    features: [{
+      type: "Feature",
+      properties: { id: "misplaced", node_name: "Misplaced Node" },
+      geometry: { type: "Point", coordinates: [999, 10] },
+    }],
+  }));
+  const context = await startRegistryProcess({
+    port: allocatePort(),
+    env: { REGISTRY_DATA_FILE: dataFile },
+  });
+  t.after(() => context.cleanup());
+
+  const nodeUrl = `${context.baseUrl}/api/nodes/misplaced`;
+  const heartbeat = await putJson(`${nodeUrl}/ping`, {}, WRITE_TOKEN);
+  assert.equal(heartbeat.status, 200);
+  const saved = JSON.parse(await readFile(dataFile, "utf8"));
+  assert.deepEqual(saved.features.map((node) => node.geometry.coordinates), [[999, 10]]);
+
+  const corrected = await putJson(`${nodeUrl}/ping`, {
+    geometry: { type: "Point", coordinates: [99, 10] },
+  }, WRITE_TOKEN);
+  assert.equal(corrected.status, 200);
+  assert.deepEqual((await getJson(nodeUrl)).json.geometry.coordinates, [99, 10]);
+});
