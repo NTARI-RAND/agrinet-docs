@@ -871,6 +871,23 @@ function collectionWithDerivedState() {
   };
 }
 
+// Replies 400 and returns null when the ID cannot be decoded.
+function decodeNodeId(req, res, encodedId, allowedOrigins) {
+  try {
+    return decodeURIComponent(encodedId);
+  } catch {
+    sendJson(
+      req,
+      res,
+      400,
+      { error: "Node ID in the URL is not valid percent-encoding" },
+      {},
+      allowedOrigins
+    );
+    return null;
+  }
+}
+
 async function handleRequest(req, res) {
   const method = req.method || "GET";
 
@@ -923,7 +940,10 @@ async function handleRequest(req, res) {
     const parts = nodePath.split("/").filter(Boolean);
 
     if (parts.length === 1 && method === "GET") {
-      const id = decodeURIComponent(parts[0]);
+      const id = decodeNodeId(req, res, parts[0], READ_ORIGINS);
+      if (id === null) {
+        return;
+      }
       const feature = nodes.get(id);
       if (!feature) {
         sendJson(req, res, 404, { error: "Node not found" });
@@ -940,7 +960,10 @@ async function handleRequest(req, res) {
       if (!enforceWriteRateLimit(req, res)) {
         return;
       }
-      const id = decodeURIComponent(parts[0]);
+      const id = decodeNodeId(req, res, parts[0], WRITE_ORIGINS);
+      if (id === null) {
+        return;
+      }
       const deleted = await withWriteLock(async () => {
         if (!nodes.has(id)) {
           return false;
@@ -970,7 +993,10 @@ async function handleRequest(req, res) {
       if (!enforceWriteRateLimit(req, res)) {
         return;
       }
-      const id = decodeURIComponent(parts[0]);
+      const id = decodeNodeId(req, res, parts[0], WRITE_ORIGINS);
+      if (id === null) {
+        return;
+      }
       let body = {};
       try {
         body = (await getRequestBody(req)) || {};
