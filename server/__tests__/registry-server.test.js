@@ -97,6 +97,7 @@ async function startRegistryProcess({ port, env = {}, nodeArgs = [] }) {
 
   return {
     baseUrl,
+    child,
     async cleanup() {
       if (child.exitCode === null) {
         child.kill();
@@ -613,6 +614,60 @@ test("registry server safeguards", async (t) => {
       await context.cleanup();
     }
   });
+});
+
+test("rejects malformed percent-encoding in node IDs", { timeout: 10_000 }, async () => {
+  const context = await startRegistryProcess({ port: allocatePort() });
+  let errorLog = "";
+  context.child.stderr.on("data", (chunk) => {
+    errorLog += chunk.toString();
+  });
+  const stderrClosed = once(context.child.stderr, "close");
+  const authHeaders = { Authorization: `Bearer ${WRITE_TOKEN}` };
+
+  try {
+    const registration = await postJson(
+      `${context.baseUrl}/api/nodes`,
+      {
+        type: "Feature",
+        properties: { id: "node-1", node_name: "Node 1", node_type: "Service" },
+        geometry: { type: "Point", coordinates: [36.82, -1.29] },
+      },
+      WRITE_TOKEN
+    );
+    assert.equal(registration.status, 201);
+
+    for (const badId of ["%", "%zz"]) {
+      for (const [method, suffix] of [["GET", ""], ["DELETE", ""], ["PUT", "/ping"]]) {
+        const route = `/api/nodes/${badId}${suffix}`;
+        const response = await fetch(`${context.baseUrl}${route}`, {
+          method,
+          headers: authHeaders,
+        });
+        assert.equal(response.status, 400, `${method} ${route}`);
+        assert.deepEqual(await response.json(), {
+          error: "Node ID in the URL is not valid percent-encoding",
+        });
+      }
+    }
+
+    // The write token is still checked before the ID.
+    const unauthorized = await fetch(`${context.baseUrl}/api/nodes/%`, { method: "DELETE" });
+    assert.equal(unauthorized.status, 401);
+
+    // A validly encoded ID still finds its node on all three routes.
+    const encoded = `${context.baseUrl}/api/nodes/node%2D1`;
+    assert.equal((await fetch(encoded)).status, 200);
+    assert.equal((await putJson(`${encoded}/ping`, {}, WRITE_TOKEN)).status, 200);
+    assert.equal((await fetch(encoded, { method: "DELETE", headers: authHeaders })).status, 204);
+    assert.equal((await fetch(encoded)).status, 404);
+  } finally {
+    await context.cleanup();
+  }
+
+  // Wait for the server to exit so that every log line has arrived.
+  await stderrClosed;
+  assert.doesNotMatch(errorLog, /Unhandled error/);
 });
 
 test("preserves a Japanese node name split across HTTP chunks after restart", { timeout: 10_000 }, async (t) => {
